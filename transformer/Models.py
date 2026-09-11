@@ -7,6 +7,7 @@ import torch.nn.functional as F
 import transformer.Constants as Constants
 from transformer.Layers import EncoderLayer
 
+# models.py is the baseline script for the transformer model
 
 def get_non_pad_mask(seq):
     """ Get the non-padding positions. """
@@ -40,7 +41,7 @@ class Encoder(nn.Module):
 
     def __init__(
             self,
-            num_types, d_model, d_inner,
+            num_types, claim_sizes, d_model, d_inner,
             n_layers, n_head, d_k, d_v, dropout):
         super().__init__()
 
@@ -51,8 +52,13 @@ class Encoder(nn.Module):
             [math.pow(10000.0, 2.0 * (i // 2) / d_model) for i in range(d_model)],
             device=torch.device('cuda'))
 
+        # NOTE: Apply padding to learnable parameters
+        
         # event type embedding
         self.event_emb = nn.Embedding(num_types + 1, d_model, padding_idx=Constants.PAD)
+        
+        # claim-size embedding
+        self.claim_size = nn.Embedding(claim_sizes + 1, d_model, padding_idx=Constants.PAD)
 
         self.layer_stack = nn.ModuleList([
             EncoderLayer(d_model, d_inner, n_head, d_k, d_v, dropout=dropout, normalize_before=False)
@@ -69,10 +75,10 @@ class Encoder(nn.Module):
         result[:, :, 1::2] = torch.cos(result[:, :, 1::2])
         return result * non_pad_mask
 
-    def forward(self, event_type, event_time, non_pad_mask):
+    def forward(self, event_type, event_time, event_claim_size, non_pad_mask):
         """ Encode event sequences via masked self-attention. """
 
-        # prepare attention masks
+        # TODO: verify if claim size requires masking
         # slf_attn_mask is where we cannot look, i.e., the future and the padding
         slf_attn_mask_subseq = get_subsequent_mask(event_type)
         slf_attn_mask_keypad = get_attn_key_pad_mask(seq_k=event_type, seq_q=event_type)
@@ -80,7 +86,10 @@ class Encoder(nn.Module):
         slf_attn_mask = (slf_attn_mask_keypad + slf_attn_mask_subseq).gt(0)
 
         tem_enc = self.temporal_enc(event_time, non_pad_mask)
-        enc_output = self.event_emb(event_type)
+        event_emb = self.event_emb(event_type)
+        claim_emb = self.claim_size(event_claim_size)
+        
+        enc_output = event_emb + claim_emb
 
         for enc_layer in self.layer_stack:
             enc_output += tem_enc
