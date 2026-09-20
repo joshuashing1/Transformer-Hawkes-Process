@@ -24,12 +24,11 @@ def prepare_dataloader(opt):
         with open(name, 'rb') as f:
             data = pickle.load(f, encoding='latin-1')
             num_types = data['dim_process']
-            claim_sizes = data['claim_sizes']
             data = data[dict_name]
-            return data, int(num_types), claim_sizes
+            return data, int(num_types)
 
     print('[Info] Loading train data...')
-    train_data, num_types, claim_sizes = load_data(opt.data + 'train.pkl', 'train')
+    train_data, num_types = load_data(opt.data + 'train.pkl', 'train')
     print('[Info] Loading dev data...')
     dev_data, _ = load_data(opt.data + 'dev.pkl', 'dev')
     print('[Info] Loading test data...')
@@ -37,7 +36,7 @@ def prepare_dataloader(opt):
 
     trainloader = get_dataloader(train_data, opt.batch_size, shuffle=True)
     testloader = get_dataloader(test_data, opt.batch_size, shuffle=False)
-    return trainloader, testloader, num_types, claim_sizes
+    return trainloader, testloader, num_types
 
 
 def train_epoch(model, training_data, optimizer, pred_loss_func, opt):
@@ -53,12 +52,12 @@ def train_epoch(model, training_data, optimizer, pred_loss_func, opt):
     for batch in tqdm(training_data, mininterval=2,
                       desc='  - (Training)   ', leave=False):
         """ prepare data """
-        event_time, time_gap, event_type = map(lambda x: x.to(opt.device), batch)
+        event_time, time_gap, event_type, claim_size = map(lambda x: x.to(opt.device), batch)
 
         """ forward """
         optimizer.zero_grad()
 
-        enc_out, prediction = model(event_type, event_time)
+        enc_out, prediction = model(event_type, event_time, claim_size)
 
         """ backward """
         # negative log-likelihood
@@ -105,10 +104,10 @@ def eval_epoch(model, validation_data, pred_loss_func, opt):
         for batch in tqdm(validation_data, mininterval=2,
                           desc='  - (Validation) ', leave=False):
             """ prepare data """
-            event_time, time_gap, event_type = map(lambda x: x.to(opt.device), batch)
+            event_time, time_gap, event_type, claim_size = map(lambda x: x.to(opt.device), batch)
 
             """ forward """
-            enc_out, prediction = model(event_type, event_time)
+            enc_out, prediction = model(event_type, event_time, claim_size)
 
             """ compute loss """
             event_ll, non_event_ll = Utils.log_likelihood(model, enc_out, event_time, event_type)
@@ -248,12 +247,11 @@ def main():
     print('[Info] parameters: {}'.format(opt))
 
     """ prepare dataloader """
-    trainloader, testloader, num_types, claim_sizes = prepare_dataloader(opt)
+    trainloader, testloader, num_types = prepare_dataloader(opt)
 
     """ prepare model """
     model = Transformer(
         num_types=num_types,
-        claim_sizes=claim_sizes,
         d_model=opt.d_model,
         d_rnn=opt.d_rnn,
         d_inner=opt.d_inner_hid,
@@ -270,7 +268,6 @@ def main():
                            opt.lr, betas=(0.9, 0.999), eps=1e-05)
     scheduler = optim.lr_scheduler.StepLR(optimizer, 10, gamma=0.5)
 
-    # TODO: add label smoothing loss function for claim sizes if relevant
     """ prediction loss function, either cross entropy or label smoothing """
     if opt.smooth > 0:
         pred_loss_func = Utils.LabelSmoothingLoss(opt.smooth, num_types, ignore_index=-1)

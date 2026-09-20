@@ -41,7 +41,7 @@ class Encoder(nn.Module):
 
     def __init__(
             self,
-            num_types, claim_sizes, d_model, d_inner,
+            num_types, d_model, d_inner,
             n_layers, n_head, d_k, d_v, dropout):
         super().__init__()
 
@@ -51,14 +51,9 @@ class Encoder(nn.Module):
         self.position_vec = torch.tensor(
             [math.pow(10000.0, 2.0 * (i // 2) / d_model) for i in range(d_model)],
             device=torch.device('cuda'))
-
-        # NOTE: Apply padding to learnable parameters
         
         # event type embedding
         self.event_emb = nn.Embedding(num_types + 1, d_model, padding_idx=Constants.PAD)
-        
-        # claim-size embedding
-        self.claim_size = nn.Embedding(claim_sizes + 1, d_model, padding_idx=Constants.PAD)
 
         self.layer_stack = nn.ModuleList([
             EncoderLayer(d_model, d_inner, n_head, d_k, d_v, dropout=dropout, normalize_before=False)
@@ -75,21 +70,19 @@ class Encoder(nn.Module):
         result[:, :, 1::2] = torch.cos(result[:, :, 1::2])
         return result * non_pad_mask
 
-    def forward(self, event_type, event_time, event_claim_size, non_pad_mask):
+    def forward(self, event_type, event_time, claim_size, non_pad_mask):
         """ Encode event sequences via masked self-attention. """
 
-        # TODO: verify if claim size requires masking
         # slf_attn_mask is where we cannot look, i.e., the future and the padding
         slf_attn_mask_subseq = get_subsequent_mask(event_type)
         slf_attn_mask_keypad = get_attn_key_pad_mask(seq_k=event_type, seq_q=event_type)
         slf_attn_mask_keypad = slf_attn_mask_keypad.type_as(slf_attn_mask_subseq)
         slf_attn_mask = (slf_attn_mask_keypad + slf_attn_mask_subseq).gt(0)
 
+        # NOTE: edit claim size accordingly to the event type embedding.
         tem_enc = self.temporal_enc(event_time, non_pad_mask)
         event_emb = self.event_emb(event_type)
-        claim_emb = self.claim_size(event_claim_size)
-        
-        enc_output = event_emb + claim_emb
+        enc_output = event_emb * claim_size.unsqueeze(-1)
 
         for enc_layer in self.layer_stack:
             enc_output += tem_enc
@@ -168,9 +161,6 @@ class Transformer(nn.Module):
 
         # parameter for the softplus function
         self.beta = nn.Parameter(torch.tensor(1.0))
-        
-        # parameter for the claim size
-        self.gamma = nn.Parameter(torch.tensor(1.0))
 
         # OPTIONAL recurrent layer, this sometimes helps
         self.rnn = RNN_layers(d_model, d_rnn)
@@ -181,7 +171,7 @@ class Transformer(nn.Module):
         # prediction of next event type
         self.type_predictor = Predictor(d_model, num_types)
 
-    def forward(self, event_type, event_time):
+    def forward(self, event_type, event_time, claim_size):
         """
         Return the hidden representations and predictions.
         For a sequence (l_1, l_2, ..., l_N), we predict (l_2, ..., l_N, l_{N+1}).
@@ -194,7 +184,7 @@ class Transformer(nn.Module):
 
         non_pad_mask = get_non_pad_mask(event_type)
 
-        enc_output = self.encoder(event_type, event_time, non_pad_mask)
+        enc_output = self.encoder(event_type, event_time, claim_size, non_pad_mask)
         enc_output = self.rnn(enc_output, non_pad_mask)
 
         time_prediction = self.time_predictor(enc_output, non_pad_mask)
