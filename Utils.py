@@ -3,7 +3,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from transformer.Models import get_non_pad_mask
+import transformer.Constants as Constants
+from transformer.Models import get_non_pad_mask, transform_claim_size
 
 
 def softplus(x, beta):
@@ -35,7 +36,7 @@ def compute_integral_biased(all_lambda, time, non_pad_mask):
     return result
 
 
-def compute_integral_unbiased(model, data, time, non_pad_mask, type_mask):
+def compute_integral_unbiased(model, data, time, non_pad_mask, type_mask, claim_size=None):
     """ Log-likelihood of non-events, using Monte Carlo integration. """
 
     num_samples = 100
@@ -45,7 +46,7 @@ def compute_integral_unbiased(model, data, time, non_pad_mask, type_mask):
                 torch.rand([*diff_time.size(), num_samples], device=data.device)
     temp_time /= (time[:, :-1] + 1).unsqueeze(2)
 
-    temp_hid = model.linear(data)[:, 1:, :]
+    temp_hid = model.hidden_score(data, claim_size)[:, 1:, :]
     temp_hid = torch.sum(temp_hid * type_mask[:, 1:, :], dim=2, keepdim=True)
 
     all_lambda = softplus(temp_hid + model.alpha * temp_time, model.beta)
@@ -55,8 +56,11 @@ def compute_integral_unbiased(model, data, time, non_pad_mask, type_mask):
     return unbiased_integral
 
 
-def log_likelihood(model, data, time, types):
-    """ Log-likelihood of sequence. """
+def log_likelihood(model, data, time, types, claim_size=None):
+    """
+    Log-likelihood of sequence. If the model uses claim sizes, they enter the intensity
+    (through the hidden states and through the gamma term, see Transformer.hidden_score).
+    """
 
     non_pad_mask = get_non_pad_mask(types).squeeze(2)
 
@@ -64,7 +68,7 @@ def log_likelihood(model, data, time, types):
     for i in range(model.num_types):
         type_mask[:, :, i] = (types == i + 1).bool().to(data.device)
 
-    all_hid = model.linear(data)
+    all_hid = model.hidden_score(data, claim_size)
     all_lambda = softplus(all_hid, model.beta)
     type_lambda = torch.sum(all_lambda * type_mask, dim=2)
 
@@ -74,7 +78,7 @@ def log_likelihood(model, data, time, types):
 
     # non-event log-likelihood, either numerical integration or MC integration
     # non_event_ll = compute_integral_biased(type_lambda, time, non_pad_mask)
-    non_event_ll = compute_integral_unbiased(model, data, time, non_pad_mask, type_mask)
+    non_event_ll = compute_integral_unbiased(model, data, time, non_pad_mask, type_mask, claim_size)
     non_event_ll = torch.sum(non_event_ll, dim=-1)
 
     return event_ll, non_event_ll
@@ -110,6 +114,52 @@ def time_loss(prediction, event_time):
 
     # event time gap prediction
     diff = prediction - true
+    se = torch.sum(diff * diff)
+    return se
+
+
+def size_loss(prediction, types, claim_size):
+    """ Claim size prediction loss: squared error on the log(1 + c) scale, padding excluded. """
+
+    pred = prediction.squeeze(-1)[:, :-1]
+    true = transform_claim_size(claim_size[:, 1:])
+    non_pad = types[:, 1:].ne(Constants.PAD).float()
+
+    diff = (pred - true) * non_pad
+    se = torch.sum(diff * diff)
+    return se
+
+
+def type_size_means(dataloader, num_types):
+    """
+    Mean of log(1 + c) of every event type, estimated on a dataloader (use the training data).
+    Returns a tensor of size num_types + 1, indexed like the model's event types (0 is padding).
+    """
+
+    total = torch.zeros(num_types + 1, dtype=torch.float64)
+    count = torch.zeros(num_types + 1, dtype=torch.float64)
+    for _, _, event_type, claim_size in dataloader:
+        value = transform_claim_size(claim_size).double().reshape(-1)
+        index = event_type.reshape(-1)
+        total.index_add_(0, index, value)
+        count.index_add_(0, index, torch.ones_like(value))
+
+    means = total / count.clamp(min=1)
+    means[Constants.PAD] = 0
+    return means.float()
+
+
+def size_baseline_loss(types, claim_size, type_means):
+    """
+    Squared error of the baseline that predicts the next claim size by the mean claim size of the
+    next event's type (the best predictor if sizes are independent of the past given the type).
+    """
+
+    pred = type_means[types[:, 1:]]
+    true = transform_claim_size(claim_size[:, 1:])
+    non_pad = types[:, 1:].ne(Constants.PAD).float()
+
+    diff = (pred - true) * non_pad
     se = torch.sum(diff * diff)
     return se
 
