@@ -1,8 +1,8 @@
 device=0
-data=data/data_so/fold1/
+data=data_hawkes/
 batch=4
-n_head=4
-n_layers=4
+n_head=4 # each encoder layer has n_h attention heads
+n_layers=4 # n_l encoder layers
 d_model=512
 d_rnn=64
 d_inner=1024

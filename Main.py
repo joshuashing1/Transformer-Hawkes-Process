@@ -5,6 +5,8 @@ import time
 import torch
 import torch.nn as nn
 import torch.optim as optim
+import os
+import csv
 
 import transformer.Constants as Constants
 import Utils
@@ -17,6 +19,7 @@ from tqdm import tqdm
 def prepare_dataloader(opt):
     """ Load data and prepare dataloader. """
 
+    # FIXME: to edit function relevant to pickle file format
     def load_data(name, dict_name):
         with open(name, 'rb') as f:
             data = pickle.load(f, encoding='latin-1')
@@ -82,7 +85,7 @@ def train_epoch(model, training_data, optimizer, pred_loss_func, opt):
 
         loss.backward()
 
-        """ update parameters """
+        """ update and print parameters """
         optimizer.step()
 
         """ note keeping """

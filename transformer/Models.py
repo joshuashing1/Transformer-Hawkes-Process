@@ -7,6 +7,7 @@ import torch.nn.functional as F
 import transformer.Constants as Constants
 from transformer.Layers import EncoderLayer
 
+# models.py is the baseline script for the transformer model
 
 def get_non_pad_mask(seq):
     """ Get the non-padding positions. """
@@ -130,13 +131,13 @@ class Encoder(nn.Module):
     def forward(self, event_type, event_time, non_pad_mask, claim_size=None):
         """ Encode event sequences via masked self-attention. """
 
-        # prepare attention masks
         # slf_attn_mask is where we cannot look, i.e., the future and the padding
         slf_attn_mask_subseq = get_subsequent_mask(event_type)
         slf_attn_mask_keypad = get_attn_key_pad_mask(seq_k=event_type, seq_q=event_type)
         slf_attn_mask_keypad = slf_attn_mask_keypad.type_as(slf_attn_mask_subseq)
         slf_attn_mask = (slf_attn_mask_keypad + slf_attn_mask_subseq).gt(0)
 
+        # NOTE: edit claim size accordingly to the event type embedding.
         tem_enc = self.temporal_enc(event_time, non_pad_mask)
         enc_output = self.event_emb(event_type)  # U k_j for every event
 
