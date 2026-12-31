@@ -168,7 +168,7 @@ class Predictor(nn.Module):
         super().__init__()
 
         self.linear = nn.Linear(dim, num_types, bias=False)
-        nn.init.xavier_normal_(self.linear.weight)
+        nn.init.xavier_normal_(self.linear.weight) # weight initialization for event types and times prediction
 
     def forward(self, data, non_pad_mask):
         out = self.linear(data)
